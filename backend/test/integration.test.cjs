@@ -10,6 +10,8 @@ Object.assign(process.env, {
   MAIL_ADMIN: "admin@example.test",
   MAIL_FROM: "noreply@example.test",
   FRONTEND_URL: "http://localhost:5173",
+  TURNSTILE_SITE_KEY: "",
+  TURNSTILE_SECRET_KEY: "",
 });
 async function req(path, method = "GET", body, auth = true, headers = {}) {
   if(path==='/bookings' && method==='POST' && body && !Object.hasOwn(body,'billingData'))
@@ -404,6 +406,44 @@ test("inquiry persists and can be marked handled", async () => {
     ).data.status,
     "handled",
   );
+});
+test('inquiry captcha requires server verification before saving or queuing mail', async t => {
+  const fetchOriginal = global.fetch;
+  let verdict = { success: false, 'error-codes': ['timeout-or-duplicate'] };
+  const verify = t.mock.method(global, 'fetch', (url, options) => {
+    if (url !== 'https://challenges.cloudflare.com/turnstile/v0/siteverify') return fetchOriginal(url, options);
+    assert.equal(options.body.get('secret'), 'test-private-key');
+    assert.equal(options.body.get('response'), 'sample-token');
+    return Promise.resolve(Response.json(verdict));
+  });
+  const inquiry = { name: 'Captcha test', email: 'captcha@example.test', subject: 'Captcha test', message: 'Test message' };
+  const submit = captchaToken => req('/inquiries', 'POST', { ...inquiry, captchaToken }, false);
+  const count = async table => (await pool.query(`SELECT count(*)::int AS count FROM ${table}`)).rows[0].count;
+  const savedBefore = await count('inquiries');
+  const queuedBefore = await count('outbox');
+  try {
+    assert.deepEqual((await req('/inquiries/captcha')).data, { siteKey: null });
+    process.env.TURNSTILE_SITE_KEY = 'test-public-key';
+    assert.equal((await submit('sample-token')).status, 503);
+    process.env.TURNSTILE_SECRET_KEY = 'test-private-key';
+    assert.deepEqual((await req('/inquiries/captcha')).data, { siteKey: 'test-public-key' });
+    assert.equal((await submit()).status, 400);
+    assert.equal((await submit('sample-token')).status, 400);
+    verdict = { success: true, action: 'inquiry', hostname: 'other.example' };
+    assert.equal((await submit('sample-token')).status, 400);
+    verdict = { success: true, action: 'other-form', hostname: 'localhost' };
+    assert.equal((await submit('sample-token')).status, 400);
+    assert.equal(await count('inquiries'), savedBefore);
+    assert.equal(await count('outbox'), queuedBefore);
+    verdict = { success: true, action: 'inquiry', hostname: 'localhost' };
+    assert.equal((await submit('sample-token')).status, 201);
+    assert.equal(await count('inquiries'), savedBefore + 1);
+    assert.equal(await count('outbox'), queuedBefore + 1);
+    assert.equal(verify.mock.calls.filter(call => call.arguments[0].startsWith('https://')).length, 4);
+  } finally {
+    process.env.TURNSTILE_SITE_KEY = '';
+    process.env.TURNSTILE_SECRET_KEY = '';
+  }
 });
 test('inquiry unread counts require admin and reading only marks the displayed IDs without handling or hiding later arrivals',async()=>{
   assert.equal((await req('/admin/inquiries/unread-count','GET',undefined,false)).status,401);

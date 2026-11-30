@@ -3,9 +3,12 @@ import { usePageDraftState } from '../components/usePageDraft';
 import { api } from "../api/courses";
 import PageHeader from "../components/PageHeader";
 import { Field, SaveForm, Notice } from "../components/admin/UI";
+import InquiryCaptcha from '../components/InquiryCaptcha';
+import { useInquiryCaptcha } from '../components/useInquiryCaptcha';
 
 import "../styles/AdminWorkspace.css";
 export default function InquiryPage({ quote = false }) {
+  const captcha = useInquiryCaptcha();
   const [d, setD, resetDraft] = usePageDraftState('inquiry.form', {
       name: "",
       email: "",
@@ -40,10 +43,18 @@ export default function InquiryPage({ quote = false }) {
         <Notice message={sent} />
         <SaveForm
           label="Üzenet elküldése"
+          disabled={!captcha.ready}
           onSave={async () => {
-            const r = await api("/inquiries", { method: "POST", body: d });
-            setSent(r.message);
-            resetDraft();
+            try {
+              const r = await api("/inquiries", {
+                method: "POST",
+                body: { ...d, captchaToken: captcha.token || undefined },
+              });
+              setSent(r.message);
+              resetDraft();
+            } finally {
+              captcha.reset();
+            }
           }}
         >
           {[
@@ -74,6 +85,7 @@ export default function InquiryPage({ quote = false }) {
             Az adatkezelés részleteit az{" "}
             <a href="/legal/privacy">adatkezelési tájékoztatóban</a> találod.
           </p>
+          <InquiryCaptcha containerRef={captcha.container} status={captcha.status} retry={captcha.retry} />
         </SaveForm>
       </div>
     </section>

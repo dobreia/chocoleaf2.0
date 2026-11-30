@@ -4,15 +4,18 @@ import { api } from "../api/courses";
 import "../styles/HomePage.css";
 import AdminNavItem from '../components/AdminNavItem';
 import { siteLinks, siteActions } from '../components/siteNavigation';
+import InquiryCaptcha from '../components/InquiryCaptcha';
+import { useInquiryCaptcha } from '../components/useInquiryCaptcha';
 
 export default function HomePage() {
   const [draft, setDraft, resetDraft] = usePageDraftState('home.inquiry', {});
   const field = name => ({ value: draft[name] || '', onChange: e => setDraft(current => ({ ...current, [name]: e.target.value })) });
   const [formStatus, setFormStatus] = useState("");
   const [sending, setSending] = useState(false);
+  const captcha = useInquiryCaptcha();
   async function submitInquiry(e) {
     e.preventDefault();
-    if (sending) return;
+    if (sending || !captcha.ready) return;
     const form = e.currentTarget;
     const d = new FormData(form);
     setSending(true);
@@ -25,6 +28,7 @@ export default function HomePage() {
           phone: d.get("Telefonszám"),
           subject: d.get("Termék") || "Ajánlatkérés",
           message: d.get("Részletek") + "\nÁtvétel: " + d.get("Dátum"),
+          captchaToken: captcha.token || undefined,
         },
       });
       setFormStatus(r.message);
@@ -33,6 +37,7 @@ export default function HomePage() {
     } catch (err) {
       setFormStatus(err.message);
     } finally {
+      captcha.reset();
       setSending(false);
     }
   }
@@ -583,10 +588,6 @@ export default function HomePage() {
 
         <div className="form-bg">
           <form onSubmit={submitInquiry} acceptCharset="UTF-8">
-            <input type="hidden" name="_captcha" value="true" />
-
-            <input type="text" name="_honey" style={{ display: "none" }} />
-
             <input type="text" name="Név" id="nev" placeholder="Név" required {...field('Név')} />
 
             <input
@@ -641,9 +642,10 @@ export default function HomePage() {
               és elfogadom.
             </p>
 
+            <InquiryCaptcha containerRef={captcha.container} status={captcha.status} retry={captcha.retry} />
             <input
               type="submit"
-              disabled={sending}
+              disabled={sending || !captcha.ready}
               value={sending ? "Küldés…" : "Küldés"}
             />
             <p role="status">{formStatus}</p>

@@ -3,6 +3,7 @@ const{one,transaction}=require('../domain/store');const{fail,str,email,integer}=
 const booking=require('../domain/bookings');const courses=require('../domain/courses');
 const{allowed}=require('../domain/schedule');const{queue}=require('../domain/notifications');const{rateLimit}=require('../domain/auth');
 const {attachSessions}=require('../domain/courseSessions');
+const inquiryCaptcha = require('../lib/inquiryCaptcha');
 const publicRouter=express.Router();
 publicRouter.get("/courses", async (req, res) =>
   res.json(await courses.publicServices()),
@@ -91,6 +92,10 @@ publicRouter.post("/bookings/:id/requests", rateLimit, async (req, res) =>
       ),
     ),
 );
+publicRouter.get('/inquiries/captcha', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ siteKey: inquiryCaptcha.config().siteKey });
+});
 publicRouter.post("/inquiries", rateLimit, async (req, res) => {
   const d = req.body;
   const values = [
@@ -100,6 +105,7 @@ publicRouter.post("/inquiries", rateLimit, async (req, res) => {
     str(d.subject, "Tárgy"),
     str(d.message, "Üzenet", 6000),
   ];
+  await inquiryCaptcha.verify(d.captchaToken);
   await transaction(async (c) => {
     await c.query(
       "INSERT INTO inquiries(name,email,phone,subject,message) VALUES($1,$2,$3,$4,$5)",
