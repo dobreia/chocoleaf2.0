@@ -1,7 +1,11 @@
 import { expect, test } from '@playwright/test';
 
 test('inquiry forms require verification and preserve the draft after rejection', async ({ page }) => {
-  await page.route('**/api/inquiries/captcha', route => route.fulfill({ json: { siteKey: 'browser-test-key' } }));
+  let configRequests = 0;
+  await page.route('**/api/inquiries/captcha', route => {
+    configRequests++;
+    return route.fulfill({ json: { siteKey: 'browser-test-key' } });
+  });
   await page.route('https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit', route => route.fulfill({
     contentType: 'text/javascript',
     body: `window.turnstile = {
@@ -51,4 +55,5 @@ test('inquiry forms require verification and preserve the draft after rejection'
   await expect(page.getByText('Megkeresésed megérkezett.', { exact: true })).toBeVisible();
   await expect(message).toBeEmpty();
   expect(submissions).toBe(2);
+  expect(configRequests).toBe(3);
 });

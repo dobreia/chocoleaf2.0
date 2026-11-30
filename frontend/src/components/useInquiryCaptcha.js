@@ -1,7 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
+import { preconnect } from 'react-dom';
 import { api } from '../api/courses';
 
+const turnstileOrigin = 'https://challenges.cloudflare.com';
 let loadingScript;
+let pendingConfig;
+
+function loadCaptchaConfig() {
+  pendingConfig ??= api('/inquiries/captcha', { signal: AbortSignal.timeout(10000) }).finally(() => {
+    pendingConfig = undefined;
+  });
+  return pendingConfig;
+}
 
 function loadTurnstile() {
   if (window.turnstile) return Promise.resolve(window.turnstile);
@@ -13,7 +23,7 @@ function loadTurnstile() {
       reject(new Error('Turnstile could not load'));
     }
     const timeout = setTimeout(failed, 12000);
-    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    script.src = `${turnstileOrigin}/turnstile/v0/api.js?render=explicit`;
     script.async = true;
     script.onerror = failed;
     script.onload = () => {
@@ -43,7 +53,9 @@ export function useInquiryCaptcha() {
       setStatus(status);
       setToken(token);
     }
-    api('/inquiries/captcha', { signal: AbortSignal.timeout(10000) }).then(async ({ siteKey }) => {
+    // Let the browser establish the Cloudflare connection while our own API responds.
+    if (window.location.protocol === 'https:') preconnect(turnstileOrigin);
+    loadCaptchaConfig().then(async ({ siteKey }) => {
       if (!active) return;
       if (!siteKey) return update('off');
       const turnstile = await loadTurnstile();
@@ -52,6 +64,7 @@ export function useInquiryCaptcha() {
         sitekey: siteKey,
         action: 'inquiry',
         appearance: 'interaction-only',
+        theme: 'light',
         size: 'flexible',
         language: 'hu',
         'response-field': false,
