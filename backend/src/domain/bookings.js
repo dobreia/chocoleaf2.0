@@ -33,16 +33,16 @@ async function create(data, key, { manual = false } = {}) {
     if (data.paymentMethod && data.paymentMethod !== paymentMethod)
       fail('A fizetési mód megváltozott. Frissítsd az oldalt.');
     const billing = !manual ? providers.billingData(data.billingData) : null;
-    if(paymentMethod==='stripe'&&voucherCodes.length)fail('Az utalványos beváltás jelenleg az átutalásos foglalásnál érhető el.');
-    const config = paymentMethod === 'stripe' ? providers.configuration('booking') : null;
     const draft = { customer_name: name, customer_phone: phone, note };
     if (key && paymentMethod === 'stripe') {
       uuid(key);
       const oldPayment = await one(c, 'SELECT * FROM payment_orders WHERE request_key=$1', [key]);
       if (oldPayment) {
+        const oldCodes = await vouchers.paymentCodes(c, oldPayment.id);
         const same = (a,b) => JSON.stringify(a, Object.keys(a || {}).sort()) === JSON.stringify(b, Object.keys(b || {}).sort());
         if (oldPayment.course_id !== data.courseId || oldPayment.email !== address || oldPayment.seats !== seats ||
-            !same(oldPayment.booking_data, draft) || !same(oldPayment.billing, billing))
+            !same(oldPayment.booking_data, draft) || !same(oldPayment.billing, billing) ||
+            JSON.stringify(oldCodes) !== JSON.stringify(voucherCodes))
           fail('Ez a kérésazonosító más fizetési adatokhoz tartozik.', 409);
         return { paymentId: oldPayment.id, replayed: true };
       }
@@ -56,13 +56,14 @@ async function create(data, key, { manual = false } = {}) {
       ]);
       if (old) {
         if(JSON.stringify(old.voucher_codes)!==JSON.stringify(voucherCodes))fail('Ez a kérésazonosító más utalványokhoz tartozik.',409);
-        if (paymentMethod === 'transfer' && JSON.stringify(old.billing_data,Object.keys(old.billing_data||{}).sort()) !== JSON.stringify(billing,Object.keys(billing||{}).sort()))
+        if (old.payment_method !== 'stripe' && JSON.stringify(old.billing_data,Object.keys(old.billing_data||{}).sort()) !== JSON.stringify(billing,Object.keys(billing||{}).sort()))
           fail('Ez a kérésazonosító más számlázási adatokhoz tartozik.',409);
         if (
           old.customer_email !== address ||
           old.course_id !== data.courseId ||
           old.customer_name !== name ||
-          old.seats !== seats || old.customer_phone !== phone || old.note !== note || old.payment_method !== paymentMethod
+          old.seats !== seats || old.customer_phone !== phone || old.note !== note ||
+          (old.payment_method !== paymentMethod && !(paymentMethod === 'stripe' && old.payment_method === 'voucher'))
         )
           fail("Ez a kérésazonosító már más foglaláshoz tartozik.", 409);
         const payment = await one(c, 'SELECT id,billing FROM payment_orders WHERE booking_id=$1', [old.id]);
@@ -74,10 +75,14 @@ async function create(data, key, { manual = false } = {}) {
     }
     const slot = await checkBooking(c, data.courseId, seats, null, address);
     const voucherQuote=await vouchers.quote(c,voucherCodes,Number(slot.price)*seats);
-    if(paymentMethod==='transfer'&&!manual&&(!voucherCodes.length||voucherQuote.due>0))require('./transfers').configuration();
-    if (paymentMethod === 'stripe') {
+    const fullyCovered = voucherCodes.length > 0 && voucherQuote.due === 0;
+    if(paymentMethod==='transfer'&&!manual&&!fullyCovered)require('./transfers').configuration();
+    if (paymentMethod === 'stripe' && !fullyCovered) {
+      const config = providers.configuration('booking');
       const payment = await payments.insert(c, { courseId: slot.id, seats, bookingData: draft, key,
-        amount: Number(slot.price) * seats, email: address, description: `${slot.title} – ${seats} fő`, billing, config });
+        amount: voucherQuote.due, voucherDiscount: voucherQuote.discount, email: address,
+        description: `${slot.title} – ${seats} fő`, billing, config });
+      if (voucherCodes.length) await vouchers.reserveForPayment(c, payment.id, voucherCodes);
       // No booking, management token or booking confirmation exists before a verified payment.
       return { paymentId: payment.id };
     }
@@ -98,19 +103,18 @@ async function create(data, key, { manual = false } = {}) {
         key || null,
       ],
     );
-    const reference = manual || (voucherCodes.length>0&&voucherQuote.due===0) ? null : 'CL-'+token().slice(0,12).toUpperCase();
-    const paymentStatus=voucherCodes.length&&voucherQuote.due===0?'paid':'pending';
-    await c.query('UPDATE bookings SET payment_method=$2,billing_data=$3,transfer_reference=$4,voucher_codes=$5,voucher_discount=$6,payment_status=$7 WHERE id=$1', [b.id, paymentMethod, billing, reference,JSON.stringify(voucherCodes),voucherQuote.discount,paymentStatus]);
+    const reference = manual || fullyCovered ? null : 'CL-'+token().slice(0,12).toUpperCase();
+    const paymentStatus = fullyCovered ? 'paid' : 'pending';
+    const recordedMethod = fullyCovered && paymentMethod === 'stripe' ? 'voucher' : paymentMethod;
+    await c.query('UPDATE bookings SET payment_method=$2,billing_data=$3,transfer_reference=$4,voucher_codes=$5,voucher_discount=$6,payment_status=$7 WHERE id=$1', [b.id, recordedMethod, billing, reference,JSON.stringify(voucherCodes),voucherQuote.discount,paymentStatus]);
     await vouchers.attach(c,b.id,voucherCodes);
-    b.payment_method = paymentMethod;
+    b.payment_method = recordedMethod;
     b.billing_data = billing;
     b.transfer_reference = reference;
     b.voucher_codes=voucherCodes;b.voucher_discount=voucherQuote.discount;b.payment_status=paymentStatus;
     await c.query('UPDATE courses SET session_count_locked=true WHERE id=$1',[slot.id]);
-    const payment = paymentMethod === 'stripe' && billing ? await payments.insert(c, { bookingId: b.id, amount: Number(b.total_price),
-      email: address, description: `${slot.title} – ${seats} fő`, billing, config }) : null;
     await bookingNotice(c, b, slot, "Foglalásod megérkezett", t);
-    return { booking: publicBooking(b), course: slot, notification: "queued", paymentId: payment?.id,
+    return { booking: publicBooking(b), course: slot, notification: "queued",
       ...(reference ? {redirectUrl:'/transfer?id='+b.id} : {}) };
   });
 }

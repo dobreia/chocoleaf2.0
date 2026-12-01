@@ -138,6 +138,10 @@ export default function BookingCalendarPage() {
   const selectedSlot = selectedDaySlots.find(
     (slot) => slot.is_available && String(slot.id) === String(selectedSlotId),
   );
+  const bookingTotal = (selectedSlot?.price || 0) * Number(formData.seats);
+  const amountDue = bookingTotal - voucherDiscount;
+  const voucherCoversTotal = voucherItems.length > 0 && amountDue === 0;
+  const belowCardMinimum = provider === 'stripe' && amountDue > 0 && amountDue < 175;
   const selectedSessions = selectedSlot ? sessionsOf(selectedSlot) : [];
   const relatedDays = selectedSessions.reduce((days,session,index)=>{
     const key=dayKey(session.start_time);
@@ -474,8 +478,8 @@ export default function BookingCalendarPage() {
                       />
                     </label>
                   </div>
-                  {provider==='transfer'&&<VoucherFields key={`${selectedSlot?.id}:${formData.seats}`} courseId={selectedSlot?.id} seats={formData.seats}
-                    total={(selectedSlot?.price||0)*Number(formData.seats||0)} value={voucherItems}
+                  {provider&&<VoucherFields key={`${selectedSlot?.id}:${formData.seats}`} courseId={selectedSlot?.id} seats={formData.seats}
+                    total={bookingTotal} value={voucherItems}
                     onBusyChange={delta=>setVoucherChecks(count=>Math.max(0,count+delta))}
                     onChange={items=>{requestKeyRef.current=null;setVoucherItems(items);}}/>}
                   {<BillingFields value={resolvedBilling} onChange={(value, field)=>{
@@ -483,14 +487,15 @@ export default function BookingCalendarPage() {
                     if (field === 'privateName') setBillingNameEdited(true);
                     setBilling(value);
                   }}/>}
+                  {belowCardMinimum && <p role="alert">A bankkártyával fizetendő összeg legalább 175 Ft. Módosítsd az utalványokat vagy a létszámot.</p>}
                   <button
                     className="booking-calendar-submit"
-                    disabled={isSubmitting || voucherChecks>0 || isLoading || !selectedSlot || !provider || voucherDiscount>(selectedSlot?.price||0)*Number(formData.seats)}
+                    disabled={isSubmitting || voucherChecks>0 || isLoading || !selectedSlot || !provider || amountDue < 0 || belowCardMinimum}
                     type="submit"
                   >
                     {isSubmitting
                       ? "Foglalás mentése..."
-                      : provider === 'stripe' ? 'Foglalás és bankkártyás fizetés' : voucherItems.length&&voucherDiscount===(selectedSlot?.price||0)*Number(formData.seats) ? 'Foglalás ajándékutalvánnyal' : "Foglalás és átutalási adatok"}
+                      : voucherCoversTotal ? 'Foglalás ajándékutalvánnyal' : provider === 'stripe' ? 'Foglalás és bankkártyás fizetés' : "Foglalás és átutalási adatok"}
                   </button>
                 </form>
               </>

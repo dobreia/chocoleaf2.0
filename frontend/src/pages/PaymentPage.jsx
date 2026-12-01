@@ -17,14 +17,17 @@ function PaymentSuccess({ order, error }) {
         </header>
 
         <dl className="payment-success__amount">
-          <dt>Fizetett összeg</dt>
+          <dt>{order.voucherDiscount > 0 ? 'Kártyával fizetett összeg' : 'Fizetett összeg'}</dt>
           <dd>{money(order.amount)}</dd>
         </dl>
+        {order.voucherDiscount > 0 && <p>Utalványból fedezve: {money(order.voucherDiscount)}</p>}
 
         {error && <p role="alert" className="voucher-error">{error}</p>}
         <div className="payment-success__invoice">
           {order.invoiceStatus === 'skipped' ? (
             <p>Helyi tesztfizetés: számla nem készül.</p>
+          ) : order.invoiceStatus === 'manual' ? (
+            <p>A számlát külön küldjük e-mailben.</p>
           ) : order.invoiceUrl ? (
             <a href={order.invoiceUrl} target="_blank" rel="noreferrer">Számla megnyitása</a>
           ) : (

@@ -3,13 +3,16 @@ const { one, transaction } = require('../domain/store');
 const { fail, token, hash } = require('../domain/rules');
 const { bookingNotice, queue } = require('../domain/notifications');
 const providers = require('./providers');
+const vouchers = require('../domain/vouchers');
 
-async function insert(c, { bookingId, giftId, courseId, seats, bookingData, key, amount, email, description, billing, config }) {
+async function insert(c, { bookingId, giftId, courseId, seats, bookingData, key, amount, voucherDiscount = 0, email, description, billing, config }) {
   if (courseId) await c.query('UPDATE courses SET session_count_locked=true WHERE id=$1',[courseId]);
   if (!Number.isSafeInteger(amount) || amount < 175) fail('A bankkártyás fizetés minimuma 175 Ft.');
-  return one(c, `INSERT INTO payment_orders(booking_id,gift_order_id,request_key,amount,email,description,billing,invoice_config,course_id,seats,booking_data)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
-  [bookingId || null, giftId || null, key || null, amount, email, description, billing, config, courseId || null, seats || null, bookingData || null]);
+  // Mixed payments are kept for manual invoicing until their accounting rules are configured.
+  const invoiceStatus = voucherDiscount > 0 && config.mode !== 'local-test' ? 'skipped' : 'pending';
+  return one(c, `INSERT INTO payment_orders(booking_id,gift_order_id,request_key,amount,email,description,billing,invoice_config,course_id,seats,booking_data,voucher_discount,invoice_status)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+  [bookingId || null, giftId || null, key || null, amount, email, description, billing, config, courseId || null, seats || null, bookingData || null, voucherDiscount, invoiceStatus]);
 }
 function returnUrl(order) {
   const {origin} = require('../lib/siteConfig')();
@@ -39,6 +42,11 @@ async function checkout(id) {
   await pool.query('UPDATE payment_orders SET stripe_session_id=$2,checkout_url=$3 WHERE id=$1', [id, session.id, session.url]);
   return { paymentId: id, redirectUrl: session.url };
 }
+async function expire(c, order) {
+  await c.query("UPDATE payment_orders SET status='expired' WHERE id=$1", [order.id]);
+  if (order.voucher_discount > 0) await vouchers.releasePayment(c, order.id);
+  if (order.booking_id) await c.query("UPDATE bookings SET status='cancelled',payment_status='failed',updated_at=clock_timestamp() WHERE id=$1 AND payment_status='pending'", [order.booking_id]);
+}
 async function applySession(session) {
   const id = session.metadata?.order_id;
   if (!id || !/^[a-f\d-]{36}$/.test(id)) return;
@@ -51,16 +59,21 @@ async function applySession(session) {
       fail('Eltérő fizetési adatok.', 409);
     if (order.status === 'paid') return;
     if (session.payment_status === 'paid') {
+      if (order.voucher_discount > 0 && order.status !== 'pending')
+        fail('Az utalványfoglalás már lejárt, a fizetést ellenőrizni kell.', 409);
       await c.query("UPDATE payment_orders SET status='paid',paid_at=now(),stripe_session_id=$2,next_attempt=now() WHERE id=$1", [id, session.id]);
       if (order.course_id && !order.booking_id) {
         const slot = await one(c, 'SELECT * FROM courses WHERE id=$1 FOR UPDATE', [order.course_id]);
         if (!slot) fail('A fizetéshez tartozó időpont nem található.', 409);
+        const codes = order.voucher_discount > 0 ? await vouchers.paymentCodes(c, id) : [];
+        if (order.voucher_discount > 0 && !codes.length) fail('A fizetéshez tartozó utalványfoglalás nem található.', 409);
         const t = token();
         const b = await one(c, `INSERT INTO bookings(course_id,customer_name,customer_email,customer_phone,note,seats,total_price,
-          payment_method,payment_status,manage_hash,manage_expires,request_key)
-          VALUES($1,$2,$3,$4,$5,$6,$7,'stripe','paid',$8,$9,$10) RETURNING *`,
+          payment_method,payment_status,manage_hash,manage_expires,request_key,voucher_codes,voucher_discount)
+          VALUES($1,$2,$3,$4,$5,$6,$7,'stripe','paid',$8,$9,$10,$11,$12) RETURNING *`,
         [order.course_id,order.booking_data.customer_name,order.email,order.booking_data.customer_phone,order.booking_data.note,
-          order.seats,order.amount,hash(t),new Date(new Date(slot.end_time).getTime()+30*86400000),order.request_key]);
+          order.seats,order.amount+order.voucher_discount,hash(t),new Date(new Date(slot.end_time).getTime()+30*86400000),order.request_key,JSON.stringify(codes),order.voucher_discount]);
+        if (codes.length) await vouchers.attachPayment(c, id, b.id, codes);
         await c.query('UPDATE payment_orders SET booking_id=$2 WHERE id=$1', [id,b.id]);
         await bookingNotice(c,b,slot,'Sikeres fizetés után foglalásod megérkezett; visszaigazolása adminisztrátori jóváhagyásra vár',t);
       } else if (order.booking_id) {
@@ -71,8 +84,7 @@ async function applySession(session) {
         await c.query("UPDATE gift_orders SET data=jsonb_set(data,'{paidAt}',to_jsonb($2::bigint)) WHERE id=$1", [order.gift_order_id, Date.now()]);
       }
     } else if (session.status === 'expired' && order.status === 'pending') {
-      await c.query("UPDATE payment_orders SET status='expired' WHERE id=$1", [id]);
-      if (order.booking_id) await c.query("UPDATE bookings SET status='cancelled',payment_status='failed',updated_at=clock_timestamp() WHERE id=$1 AND payment_status='pending'", [order.booking_id]);
+      await expire(c, order);
     }
   });
 }
@@ -146,8 +158,8 @@ async function work() {
             }
           }
           if (!found) await transaction(async c => {
-            const expired = await one(c, "UPDATE payment_orders SET status='expired' WHERE id=$1 AND status='pending' AND stripe_session_id IS NULL RETURNING booking_id", [order.id]);
-            if (expired?.booking_id) await c.query("UPDATE bookings SET status='cancelled',payment_status='failed',updated_at=clock_timestamp() WHERE id=$1 AND payment_status='pending'", [expired.booking_id]);
+            const expired = await one(c, "SELECT * FROM payment_orders WHERE id=$1 AND status='pending' AND stripe_session_id IS NULL AND expires_at <= now() - interval '2 minutes' FOR UPDATE", [order.id]);
+            if (expired) await expire(c, expired);
           });
         }
         await pool.query("UPDATE payment_orders SET next_attempt=now()+interval '1 minute' WHERE id=$1 AND status='pending'", [order.id]);

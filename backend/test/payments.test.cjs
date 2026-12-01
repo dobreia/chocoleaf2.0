@@ -46,6 +46,16 @@ async function newBooking() {
   return { ...(await bookings.create(data,key)), key, data };
 }
 async function row(id) {return (await pool.query('SELECT * FROM payment_orders WHERE id=$1',[id])).rows[0];}
+async function voucherForTest(amount) {
+  const code='GIFT-'+randomUUID().slice(0,8).toUpperCase()+'-01';
+  const id='gift-'+randomUUID();
+  await pool.query('INSERT INTO gift_orders(id,data) VALUES($1,$2)',[id,{generatedAt:Date.now()}]);
+  await pool.query("INSERT INTO gift_vouchers(code,order_id,recipient_name,amount,valid_until) VALUES($1,$2,'Teszt',$3,current_date+30)",[code,id,amount]);
+  return code;
+}
+const voucherBooking=(voucherCodes,extra={})=>({courseId,customerName:'Utalványteszt',customerEmail:randomUUID()+'@example.test',seats:1,paymentMethod:'stripe',billingData:billing,voucherCodes,...extra});
+const voucherUses=async code=>(await pool.query('SELECT booking_id,payment_order_id,status FROM booking_vouchers WHERE code=$1',[code])).rows;
+const freeSeats=async id=>(await (await fetch(base+'/api/bookings/availability')).json()).find(slot=>slot.id===id).available_spots;
 async function webhook(session, type='checkout.session.completed', signature=true) {
   const payload=JSON.stringify({id:'evt_'+randomUUID(),object:'event',type,data:{object:session}});
   return fetch(base+'/api/payments/webhook',{method:'POST',headers:{'Content-Type':'application/json',
@@ -310,7 +320,8 @@ test('company billing email is required, validated and ignored for private buyer
 test('background reconciliation expires abandoned orders and recovers a paid session after a lost local write',async()=>{
   // Keep other test fixtures out of this worker pass.
   await pool.query("UPDATE payment_orders SET next_attempt=now()+interval '1 day'");
-  const abandoned=await newBooking(),recovered=await newBooking();
+  const abandonedCode=await voucherForTest(5000);
+  const abandoned=await bookings.create(voucherBooking([abandonedCode]),randomUUID()),recovered=await newBooking();
   await orders.checkout(recovered.paymentId);
   const remote=sessions.get('checkout-'+recovered.paymentId);remote.payment_status='paid';remote.status='complete';
   await pool.query("UPDATE payment_orders SET stripe_session_id=NULL,checkout_url=NULL,expires_at=now()-interval '3 minutes' WHERE id IN ($1,$2)",[abandoned.paymentId,recovered.paymentId]);
@@ -331,6 +342,7 @@ test('background reconciliation expires abandoned orders and recovers a paid ses
   }
   try {await orders.work();} finally {pool.connect=connect;}
   assert.equal((await row(abandoned.paymentId)).status,'expired');
+  assert.equal((await voucherUses(abandonedCode))[0].status,'released');
   assert.equal((await row(recovered.paymentId)).status,'paid');
   assert.equal((await row(recovered.paymentId)).invoice_status,'sent');
 });
@@ -363,4 +375,72 @@ test('company billing email persists and is shown only in the admin booking noti
     }
     assert.equal(mails.some(m=>m.recipient==='accounts@example.test'),false);
   } finally {process.env.MAIL_ADMIN=oldAdmin;}
+});
+
+test('a voucher covering the full price creates one paid booking without a Stripe order or connection',async()=>{
+  const code=await voucherForTest(19000),key=randomUUID(),data=voucherBooking([code]);
+  const previous=process.env.STRIPE_SECRET_KEY;
+  delete process.env.STRIPE_SECRET_KEY;
+  try {
+    const first=await bookings.create(data,key),retry=await bookings.create(data,key);
+    assert.equal(first.paymentId,undefined);
+    assert.equal(first.booking.payment_status,'paid');
+    assert.equal(first.booking.payment_method,'voucher');
+    assert.equal(first.booking.total_price,19000);
+    assert.equal(first.booking.voucher_discount,19000);
+    assert.equal(retry.booking.id,first.booking.id);
+    await assert.rejects(bookings.create({...data,voucherCodes:[]},key),{status:409});
+    assert.deepEqual(await voucherUses(code),[{booking_id:first.booking.id,payment_order_id:null,status:'active'}]);
+    assert.equal((await pool.query('SELECT 1 FROM payment_orders WHERE request_key=$1',[key])).rowCount,0);
+  } finally {process.env.STRIPE_SECRET_KEY=previous;}
+});
+
+test('Stripe holds vouchers and charges only the remainder; verified payment attaches the holds once',async()=>{
+  const first=await voucherForTest(5000),second=await voucherForTest(3000);
+  const key=randomUUID(),data=voucherBooking([second,first]);
+  const [a,b]=await Promise.allSettled([bookings.create(data,key),bookings.create(voucherBooking([first]),randomUUID())]);
+  assert.equal(a.status,'fulfilled');assert.equal(b.reason.status,409);
+  const {paymentId}=a.value;
+  assert.equal((await row(paymentId)).amount,11000);
+  assert.equal((await row(paymentId)).booking_id,null);
+  assert.deepEqual(await voucherUses(first),[{booking_id:null,payment_order_id:paymentId,status:'active'}]);
+  assert.equal((await bookings.create({...data,voucherCodes:[first,second]},key)).paymentId,paymentId);
+  await assert.rejects(bookings.create({...data,voucherCodes:[second]},key),{status:409});
+  await assert.rejects(require('../src/domain/gifts').updateVoucher(first,{status:'deleted',expectedStatus:'issued'},{}),{status:409});
+  await orders.checkout(paymentId);
+  const paid={...sessions.get('checkout-'+paymentId),payment_status:'paid',status:'complete'};
+  assert.equal(paid.amount_total,1100000);
+  assert.equal((await webhook(paid)).status,200);
+  assert.equal((await webhook(paid)).status,200);
+  const {booking_id:bookingId}=await row(paymentId);
+  const saved=(await pool.query('SELECT total_price,voucher_discount,voucher_codes FROM bookings WHERE id=$1',[bookingId])).rows[0];
+  assert.deepEqual(saved,{total_price:19000,voucher_discount:8000,voucher_codes:[first,second].sort()});
+  assert.deepEqual(await voucherUses(first),[{booking_id:bookingId,payment_order_id:paymentId,status:'active'}]);
+  assert.equal((await (await fetch(base+'/api/payments/'+paymentId)).json()).invoiceStatus,'manual');
+  assert.equal((await row(paymentId)).invoice_status,'skipped');
+  const mail=(await pool.query('SELECT body FROM outbox WHERE recipient=$1',[data.customerEmail])).rows;
+  assert.equal(mail.length,1);assert.match(mail[0].body,/Pénzben fizetendő különbözet: 11000 Ft/);
+  await bookings.update(bookingId,{status:'cancelled'});
+  assert.equal((await voucherUses(first))[0].status,'released');
+});
+
+test('expired Stripe checkout restores both the seat and the unused voucher',async()=>{
+  const code=await voucherForTest(10000),before=await freeSeats(courseId);
+  const {paymentId}=await bookings.create(voucherBooking([code]),randomUUID());
+  await orders.checkout(paymentId);
+  assert.equal(await freeSeats(courseId),before-1);
+  const session=sessions.get('checkout-'+paymentId);
+  assert.equal((await webhook({...session,status:'expired'},'checkout.session.expired')).status,200);
+  assert.equal((await row(paymentId)).status,'expired');
+  assert.equal(await freeSeats(courseId),before);
+  assert.equal((await voucherUses(code))[0].status,'released');
+  assert.equal((await pool.query('SELECT changes_used FROM gift_vouchers WHERE code=$1',[code])).rows[0].changes_used,0);
+  assert.ok((await bookings.create(voucherBooking([code]),randomUUID())).paymentId);
+  assert.equal((await webhook({...session,payment_status:'paid'})).status,409);
+});
+
+test('a positive remainder below the Stripe minimum leaves the voucher available',async()=>{
+  const code=await voucherForTest(18900);
+  await assert.rejects(bookings.create(voucherBooking([code]),randomUUID()),{status:400,message:/175 Ft/});
+  assert.deepEqual(await voucherUses(code),[]);
 });

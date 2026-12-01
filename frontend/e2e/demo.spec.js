@@ -88,8 +88,30 @@ test('booking and voucher checkout redirect, fulfillment and customer management
   await page.locator('button[type=submit]').click();await page.waitForURL('https://checkout.stripe.com/**');
   const giftId=page.url().split('/').at(-1);expect((await request.post(api+'/__test/complete/'+giftId)).ok()).toBe(true);
   const giftState=await(await request.get(api+'/__test/state')).json();
-  expect(giftState.mail.find(m=>m.recipient==='gift-browser@example.test'&&m.attachments.length).attachments).toHaveLength(1);
+  const attachments=giftState.mail.find(m=>m.recipient==='gift-browser@example.test'&&m.attachments.length).attachments;
+  expect(attachments).toHaveLength(1);
   await page.goto('/payment#'+giftId);await expect(page.getByRole('heading',{name:'Sikeres fizetés'})).toBeVisible();
+
+  const code=attachments[0].filename.replace(/^voucher_|\.pdf$/g,'');
+  const redeemSlot=slots.find(item=>item.price===19000&&item.available_spots>=2);
+  const redeemDate=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Budapest'}).format(new Date(redeemSlot.start_time));
+  await page.goto(`/courses/${redeemSlot.service_id}/book?date=${redeemDate}&slot=${redeemSlot.id}`);
+  await page.getByLabel('Név',{exact:true}).fill('Utalványos Foglaló');
+  await page.getByLabel('Email',{exact:true}).fill('mixed-browser@example.test');
+  await page.getByRole('spinbutton',{name:'Létszám',exact:true}).fill('2');
+  await billing(page);
+  await page.getByLabel('Utalványszám',{exact:true}).fill(code);
+  await page.getByRole('button',{name:'Utalvány hozzáadása',exact:true}).click();
+  await expect(page.locator('.booking-vouchers')).toContainText(/Fizetendő különbözet: 19\s*000 Ft/);
+  await page.getByRole('button',{name:'Foglalás és bankkártyás fizetés'}).click();
+  await page.waitForURL('https://checkout.stripe.com/**');
+  const mixedId=page.url().split('/').at(-1);
+  expect((await (await request.get(api+'/api/payments/'+mixedId)).json()).amount).toBe(19000);
+  expect((await request.post(api+'/__test/complete/'+mixedId)).ok()).toBe(true);
+  await page.goto('/payment#'+mixedId);
+  await expect(page.getByRole('heading',{name:'Sikeres fizetés'})).toBeVisible();
+  await expect(page.getByText('Kártyával fizetett összeg')).toBeVisible();
+  await expect(page.getByText(/Utalványból fedezve: 19\s*000 Ft/)).toBeVisible();
 });
 
 test('admin creates a service, uploads an image, schedules and edits a booking, and publishes content',async({page,request})=>{

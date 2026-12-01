@@ -22,7 +22,9 @@ router.get('/:id', rateLimit, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const order = await one(pool, 'SELECT * FROM payment_orders WHERE id=$1', [uuid(req.params.id)]);
   if (!order) fail('A fizetés nem található.', 404);
-  res.json({ status: order.status, amount: order.amount, invoiceStatus: order.invoice_status,
+  const manualInvoice = order.voucher_discount > 0 && order.invoice_status === 'skipped' && order.invoice_config.mode !== 'local-test';
+  res.json({ status: order.status, amount: order.amount, invoiceStatus: manualInvoice ? 'manual' : order.invoice_status,
+    ...(order.voucher_discount > 0 ? { voucherDiscount: order.voucher_discount } : {}),
     invoiceUrl: order.invoice_url, expiresAt: order.expires_at });
 });
 router.post('/:id/checkout', rateLimit, async (req, res) => res.json(await orders.checkout(uuid(req.params.id))));

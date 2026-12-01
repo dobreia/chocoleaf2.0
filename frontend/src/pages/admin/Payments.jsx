@@ -11,7 +11,8 @@ export default function Payments() {
     {!items.length && <p>Még nincs Stripe-fizetés.</p>}
     {items.map(x=><article className="cl-card" key={x.id}><h2>{x.description}</h2>
       <p>{x.email} · {money(x.amount)} · {dateTime(x.created_at)}</p>
-      <p>Fizetés: {{pending:'Fizetésre vár',paid:'Fizetve',expired:'Lejárt'}[x.status]} · Számla: {{pending:'Kiállításra vár',created:'Kiállítva',sent:'Email küldésre ütemezve',skipped:'Helyi teszt – nincs számla'}[x.invoice_status]}</p>
+      {x.voucher_discount>0 && <p>Foglalás teljes ára: {money(x.amount+x.voucher_discount)} · Utalványból fedezve: {money(x.voucher_discount)}</p>}
+      <p>Fizetés: {{pending:'Fizetésre vár',paid:'Fizetve',expired:'Lejárt'}[x.status]} · Számla: {{pending:'Kiállításra vár',created:'Kiállítva',sent:'Email küldésre ütemezve',skipped:x.invoice_config?.mode==='local-test'?'Helyi teszt – nincs számla':'Kézi számlázás'}[x.invoice_status]}</p>
       {x.invoice_url && <p><a href={x.invoice_url} target="_blank" rel="noreferrer">Számla megnyitása</a></p>}
       {x.last_error && <p role="alert">{x.last_error}</p>}
       {x.status !== 'expired' && <button disabled={busy} onClick={async()=>{

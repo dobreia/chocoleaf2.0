@@ -17,7 +17,7 @@ async function quote(c,input,total,bookingId=null){
       WHERE code=$1 AND valid_until>=(now() AT TIME ZONE 'Europe/Budapest')::date
       AND (v.admin_status IS NULL OR v.admin_status IN ('issued','paid'))
       AND NOT EXISTS(SELECT 1 FROM booking_vouchers u WHERE u.code=v.code AND u.status IN ('active','consumed') AND ($2::uuid IS NULL OR u.booking_id IS DISTINCT FROM $2::uuid))`,[code,bookingId]);
-    if(!voucher)fail('Az utalvány nem használható fel: nem kiállított, lejárt, törölt vagy már felhasznált.',409);
+    if(!voucher)fail('Az utalvány nem használható fel: nem kiállított, lejárt, törölt, fizetéshez lefoglalt vagy már felhasznált.',409);
     items.push(voucher);
   }
   const discount=items.reduce((sum,v)=>sum+v.amount,0);
@@ -26,6 +26,21 @@ async function quote(c,input,total,bookingId=null){
 }
 async function attach(c,bookingId,list){
   for(const code of list)await c.query('INSERT INTO booking_vouchers(code,booking_id) VALUES($1,$2)',[code,bookingId]);
+}
+async function reserveForPayment(c,paymentId,list){
+  for(const code of list)await c.query('INSERT INTO booking_vouchers(code,payment_order_id) VALUES($1,$2)',[code,paymentId]);
+}
+async function paymentCodes(c,paymentId){
+  return (await c.query('SELECT code FROM booking_vouchers WHERE payment_order_id=$1 ORDER BY code',[paymentId])).rows.map(row=>row.code);
+}
+async function attachPayment(c,paymentId,bookingId,expectedCodes){
+  const updated=await c.query(`UPDATE booking_vouchers SET booking_id=$2
+    WHERE payment_order_id=$1 AND booking_id IS NULL AND status='active' RETURNING code`,[paymentId,bookingId]);
+  if(updated.rowCount!==expectedCodes.length)fail('A fizetéshez lefoglalt utalványok nem egyeznek.',409);
+}
+async function releasePayment(c,paymentId){
+  await c.query(`UPDATE booking_vouchers SET status='released',released_at=now()
+    WHERE payment_order_id=$1 AND booking_id IS NULL AND status='active'`,[paymentId]);
 }
 async function canChange(c,b,at=new Date()){
   if(new Date(b.start_time).getTime()-new Date(at).getTime()<72*3600000)return false;
@@ -54,4 +69,4 @@ async function transition(c,old,b,{requestedAt,organizerCancellation=false}={}){
   }
   if(!organizerCancellation&&allowed)await c.query('UPDATE gift_vouchers SET changes_used=1 WHERE code=ANY($1::text[])',[old.voucher_codes]);
 }
-module.exports={codes,quote,attach,canChange,transition,policy};
+module.exports={codes,quote,attach,reserveForPayment,paymentCodes,attachPayment,releasePayment,canChange,transition,policy};

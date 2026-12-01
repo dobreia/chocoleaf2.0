@@ -99,11 +99,12 @@ export default function GiftOrders() {
             </button>
           )}
           {x.vouchers?.map(v=>{
-            const linked=['active','consumed'].includes(v.status);
+            const held=v.status==='payment_hold';
+            const linked=held||['active','consumed'].includes(v.status);
             const deleted=v.management_status==='deleted';
             return <div className="cl-gift-voucher" key={v.code}>
               <p><strong>{v.code}</strong> · {v.name} · {money(v.amount)} · Lejárat: {String(v.valid_until).slice(0,10)}<br/>
-                {{active:'Foglaláshoz felhasználva',consumed:'Beváltott, újra nem használható',redeemed:'Személyesen beváltva, újra nem használható',deleted:'Törölt utalvány – nem váltható be',available:new Date(v.valid_until).getTime()<new Date().setHours(0,0,0,0)?'Lejárt':'Felhasználható'}[v.status]}
+                {{payment_hold:'Bankkártyás fizetéshez lefoglalva',active:'Foglaláshoz felhasználva',consumed:'Beváltott, újra nem használható',redeemed:'Személyesen beváltva, újra nem használható',deleted:'Törölt utalvány – nem váltható be',available:new Date(v.valid_until).getTime()<new Date().setHours(0,0,0,0)?'Lejárt':'Felhasználható'}[v.status]}
                 {v.changes_used>0?' · Az egyszeri módosítási lehetőség felhasználva':''}
               </p>
               <div className="cl-actions">
@@ -115,7 +116,7 @@ export default function GiftOrders() {
                 </Field>
                 {!deleted&&<button type="button" disabled={busy||linked} onClick={()=>changeVoucher(v,'deleted')}>Utalvány törlése</button>}
               </div>
-              {linked&&<p className="cl-muted">Az állapotot az online foglalás kezeli. Módosítás a Foglalások oldalon lehetséges.</p>}
+              {linked&&<p className="cl-muted">{held?'A fizetés lezárásáig az utalvány állapota nem módosítható.':'Az állapotot az online foglalás kezeli. Módosítás a Foglalások oldalon lehetséges.'}</p>}
               {!!v.events?.length&&<details><summary>Módosítási előzmények ({v.events.length})</summary>
                 <ul>{v.events.map(event=><li key={event.id}>{dateTime(event.created_at)} · {event.admin_email}: {voucherStates[event.previous_status]} → {voucherStates[event.status]}</li>)}</ul>
               </details>}

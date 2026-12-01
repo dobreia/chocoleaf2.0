@@ -84,7 +84,10 @@ async function updateVoucher(code,input,admin) {
       WHERE v.code=$1 FOR UPDATE OF v`,[code]);
     if(!voucher)fail('Az utalvány nem található.',404);
     const previous=voucher.admin_status||(voucher.data.paidAt?'paid':'issued');
-    if(await one(c,"SELECT 1 FROM booking_vouchers WHERE code=$1 AND status IN ('active','consumed')",[code]))
+    const use = await one(c,"SELECT payment_order_id,booking_id,status FROM booking_vouchers WHERE code=$1 AND status IN ('active','consumed')",[code]);
+    if(use?.status==='active' && use.payment_order_id && !use.booking_id)
+      fail('Az utalvány folyamatban lévő bankkártyás fizetéshez van lefoglalva.',409);
+    if(use)
       fail('Ez az utalvány már online foglaláshoz tartozik. A módosítást a Foglalások oldalon végezd el.',409);
     if(input.expectedStatus!==previous)fail('Az utalvány állapota időközben megváltozott. Frissítsd a listát.',409);
     if(nextStatus===previous)return;

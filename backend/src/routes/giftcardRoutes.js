@@ -135,7 +135,8 @@ router.get("/admin/orders", requireAdmin, async (req, res) =>
         `SELECT g.*,(SELECT jsonb_agg(jsonb_build_object('code',v.code,'name',v.recipient_name,'amount',v.amount,'valid_until',v.valid_until,'changes_used',v.changes_used,
           'management_status',COALESCE(v.admin_status,CASE WHEN g.data->>'paidAt' IS NOT NULL THEN 'paid' ELSE 'issued' END),
           'events',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.id,'previous_status',e.previous_status,'status',e.status,'admin_email',e.admin_email,'created_at',e.created_at) ORDER BY e.created_at,e.id) FROM gift_voucher_events e WHERE e.code=v.code),'[]'::jsonb),
-          'status',COALESCE((SELECT u.status FROM booking_vouchers u WHERE u.code=v.code AND u.status IN ('active','consumed') LIMIT 1),CASE WHEN v.admin_status IN ('redeemed','deleted') THEN v.admin_status ELSE 'available' END)) ORDER BY v.code)
+          'status',COALESCE((SELECT CASE WHEN u.status='active' AND u.payment_order_id IS NOT NULL AND u.booking_id IS NULL THEN 'payment_hold' ELSE u.status END
+            FROM booking_vouchers u WHERE u.code=v.code AND u.status IN ('active','consumed') LIMIT 1),CASE WHEN v.admin_status IN ('redeemed','deleted') THEN v.admin_status ELSE 'available' END)) ORDER BY v.code)
           FROM gift_vouchers v WHERE v.order_id=g.id) AS vouchers FROM gift_orders g ${req.query.order?'WHERE g.id=$1':''} ORDER BY created_at DESC LIMIT 500`,
         req.query.order?[str(req.query.order,'Rendelés',100)]:[],
       )
