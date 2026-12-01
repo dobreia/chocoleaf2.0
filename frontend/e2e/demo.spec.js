@@ -84,7 +84,7 @@ test('booking and voucher checkout redirect, fulfillment and customer management
   await expect(page.getByText(/Kérelmed elbírálásra vár/)).toBeVisible();
   await page.goto('/giftcard');await page.getByRole('button',{name:/19.*000.*Ft/}).click();
   await page.getByLabel('Az utalványon szereplő név').fill('Bemutató Ajándékozott');
-  await page.getByLabel('Kézbesítési emailcím').fill('gift-browser@example.test');await billing(page);
+  await page.getByRole('textbox',{name:/Kézbesítési email cím/}).fill('gift-browser@example.test');await billing(page);
   await page.locator('button[type=submit]').click();await page.waitForURL('https://checkout.stripe.com/**');
   const giftId=page.url().split('/').at(-1);expect((await request.post(api+'/__test/complete/'+giftId)).ok()).toBe(true);
   const giftState=await(await request.get(api+'/__test/state')).json();

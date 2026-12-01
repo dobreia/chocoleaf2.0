@@ -8,7 +8,6 @@ require('dotenv').config({path:path.join(root,'.env'),quiet:true});
 require('dotenv').config({path:path.join(root,'.env.local-test'),override:true,quiet:true});
 const check = process.argv.includes('--check');
 const setupOnly = process.argv.includes('--setup');
-const stripeMode = require('../src/payments/providers').provider() === 'stripe';
 const mailSettings = require('../src/lib/smtp');
 const mailMode = mailSettings.localMode(process.env, check);
 const children = [];
@@ -63,14 +62,15 @@ async function free(port) {
   await new Promise((resolve,reject)=>{const s=net.createServer();s.once('error',()=>reject(Error(`A ${port} port foglalt. Állítsd le az ott futó fejlesztői szervert.`)));s.listen(port,'127.0.0.1',()=>s.close(resolve));});
 }
 async function main() {
+  const provider = require('../src/payments/providers').provider();
+  const stripeMode = provider === 'stripe';
+  if (stripeMode && !check && !setupOnly && !/^sk_test_[A-Za-z0-9]+$/.test(process.env.STRIPE_SECRET_KEY || '')) {
+    throw Error('A Stripe tesztmódhoz töltsd ki a backend/.env.local-test STRIPE_SECRET_KEY= sorát egy sk_test_ kezdetű kulccsal.');
+  }
   if(!check && !setupOnly && mailMode==='real') await mailSettings.verifyReal(process.env, 'backend/.env.local-test');
   if(!setupOnly){await free(apiPort);await free(webPort);}
   await setup();
   if(setupOnly)return;
-  if(stripeMode && !check && !/^sk_test_[A-Za-z0-9]+$/.test(process.env.STRIPE_SECRET_KEY||'')){
-    console.log('Még ezt kell megadnod: backend/.env.local-test → STRIPE_SECRET_KEY=sk_test_...');
-    console.log('Utána indítsd újra: npm run local');process.exitCode=1;return;
-  }
   if(mailMode==='capture') {
     smtp=await require('../test/smtp.cjs')();
     Object.assign(process.env,{SMTP_HOST:'127.0.0.1',SMTP_PORT:String(smtp.port),MAIL_USER:'',MAIL_PASS:'',MAIL_FROM:'ChocoLeaf teszt <teszt@localhost>',MAIL_ADMIN:'admin@localhost'});
@@ -100,9 +100,12 @@ async function main() {
   }
   if(!ready)throw Error('A helyi szerverek nem indultak el időben.');
   console.log(`Weboldal: ${webUrl} | Admin: ${webUrl}/admin`);
+  if(stripeMode)console.log(check ? 'Stripe mód ellenőrzése külső kapcsolat nélkül.' : 'Stripe tesztfizetés bekapcsolva.');
   if(!stripeMode)console.log('Átutalásos fizetés: nincs szükség Stripe-kulcsra vagy Stripe CLI-re. Az utalási adatokat a backend/.env TRANSFER_* beállításai adják.');
   console.log('Billingo kikapcsolva ebben a tesztben. '+(mailMode==='real'?'Email: valódi kézbesítés.':'A levelek: backend/.local-mail (EML fájlok).')+' Leállítás: Ctrl+C.');
   if(check){
+    const configResponse=await fetch(webUrl+'/api/payments/config');
+    if(!configResponse.ok || (await configResponse.json()).provider!==provider)throw Error('Az indító és a backend fizetési módja eltér.');
     const slots=await(await fetch(webUrl+'/api/bookings/availability')).json();
     if(!Array.isArray(slots)||!slots.length)throw Error('A tesztidőpont nem érhető el a felületről.');
     if(process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD){

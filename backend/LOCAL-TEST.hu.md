@@ -5,7 +5,7 @@ Az indító külön `chocoleaf_stripe_local` PostgreSQL-adatbázist használ, l�
 ## Amit neked kell megadnod
 
 1. A Stripe Dashboard tesztkörnyezetében keresd meg a titkos API-kulcsot (`sk_test_…`).
-2. A `backend/.env.local-test` fájlban töltsd ki a `STRIPE_SECRET_KEY=` sort. Ne a chatbe küldd a kulcsot.
+2. A `backend/.env.local-test` fájlban állítsd be a `PAYMENT_PROVIDER=stripe` értéket, és töltsd ki a `STRIPE_SECRET_KEY=` sort. A kulcsot helyben add meg. Átutalásos teszthez válaszd a `PAYMENT_PROVIDER=transfer` értéket.
 3. A projekt gyökerében indítsd el a `HELYI-TESZT.cmd` fájlt dupla kattintással. Alternatíva: a backend mappában `npm run local`.
 4. Nyisd meg: http://127.0.0.1:5174. Az admin: http://127.0.0.1:5174/admin.
 

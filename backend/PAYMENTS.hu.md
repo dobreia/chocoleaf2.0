@@ -2,7 +2,7 @@
 
 Gyors helyi próba Billingo-fiók nélkül: [LOCAL-TEST.hu.md](LOCAL-TEST.hu.md). A `HELYI-TESZT.cmd` indító külön tesztadatbázissal, 3002/5174 portokon és helyi levélfogadóval működik. Csak Stripe tesztkulcsot kell megadni; a Billingo-számlázást ez a tesztmód kihagyja.
 
-A nyilvános foglalások és az ajándékutalványok kizárólag Stripe Checkout fizetést használnak. Nincs automatikus átutalásos visszaállás: hiányzó kulcsok esetén a fizetés nem indítható. A korábbi `PAYMENT_PROVIDER` változó már nem kapcsolja át a vásárlói folyamatot. A korábbi átutalásos rekordok kezelése megmarad.
+A `PAYMENT_PROVIDER` értéke az új nyilvános foglalások és ajándékutalvány-rendelések fizetési módját választja ki. Alapértelmezésben `transfer`, kártyás fizetéshez `stripe`. A helyi indító a `backend/.env.local-test` értékét veszi alapul, élesben a szerver `.env` fájlja számít. Bekapcsolt Stripe mellett hiányos konfigurációnál a fizetés nem indítható. A meglévő Stripe-fizetések befejezéséhez átutalásra visszaváltáskor is maradjon a szerveren az API-kulcs és a webhooktitok.
 
 Az adminfelületen kézzel létrehozott foglalások továbbra is manuális, átutalásos foglalások. A manuális és korábbi átutalásos foglalásokhoz ez a bekötés nem készít automatikus számlát.
 

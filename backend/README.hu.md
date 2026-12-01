@@ -217,7 +217,7 @@ Célzott ellenőrzések: `node --test test/voucher-redemption.test.cjs` a backen
 
 Utalvány esetén az admin az Ajándékutalványok oldalon hagyja jóvá a beérkezett utalást. A rendszer elmenti a fizetés és a kiállítás időpontját, majd egyszer küldi ki a névre szóló PDF-eket.
 
-A helyi indítás továbbra is `npm run local`, de ezen a branchen nem kér Stripe-kulcsot és nem indít Stripe CLI-t. A meglévő helyi tesztadatbázis megmarad; az új adatmezőket a migráció adja hozzá. A `.env.local-test` ne írja felül üres értékkel a kitöltött `TRANSFER_*` beállításokat.
+A helyi indítás `npm run local`. Átutalásos módban Stripe-kulcs nélkül indul. A `.env.local-test` fájlban `PAYMENT_PROVIDER=stripe` értékkel és Stripe-tesztkulccsal a helyi indító a Stripe CLI-t is elindítja. Mindkét mód ugyanazt a helyi tesztadatbázist használja. A `.env.local-test` ne írja felül üres értékkel a kitöltött `TRANSFER_*` beállításokat.
 
 Ellenőrzés: backend `npm test`; frontend `npm test`, `npm run build`, `npm run test:e2e:transfer`. A normál böngészős tesztkör külön tesztbeállítással a megőrzött Stripe-folyamatot is ellenőrzi.
 

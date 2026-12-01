@@ -33,8 +33,6 @@ before(async () => {
   pool = await require('./database.cjs')();
   await require('../src/migrate')();
   providers = require('../src/payments/providers'); providers.stripe = () => stripeMock;
-  // Exercise the preserved Stripe implementation independently of this branch's transfer default.
-  providers.provider=()=> 'stripe';
   orders = require('../src/payments/orders'); bookings = require('../src/domain/bookings');
   const service = (await pool.query('SELECT id FROM services LIMIT 1')).rows[0];
   courseId = (await pool.query("INSERT INTO courses(title,price,capacity,start_time,end_time,service_id) VALUES('Teszt',19000,100,now()+interval '10 days',now()+interval '10 days 1 hour',$1) RETURNING id", [service.id])).rows[0].id;
@@ -87,14 +85,32 @@ test('trusted admin creation retains manual bookings while public callers cannot
   assert.equal(manual.booking.payment_method,'transfer');assert.equal(manual.paymentId,undefined);
   await assert.rejects(bookings.create({...data,paymentMethod:'transfer'},randomUUID()),{status:400});
 });
-test('both public products stay Stripe-only even with the old transfer environment setting',async()=>{
-  process.env.PAYMENT_PROVIDER='transfer';
+test('payment mode defaults to transfer, requires explicit Stripe selection and rejects stale client choices',async()=>{
+  const config=()=>fetch(base+'/api/payments/config');
+  const postGift=paymentMethod=>fetch(base+'/api/giftcard/start-payment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paymentMethod})});
   try {
-    assert.equal(providers.provider(),'stripe');
-    const config=await(await fetch(base+'/api/payments/config')).json();assert.equal(config.provider,'stripe');
-    const r=await fetch(base+'/api/giftcard/start-payment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paymentMethod:'transfer'})});
-    assert.equal(r.status,400);
+    delete process.env.PAYMENT_PROVIDER;
+    assert.equal((await (await config()).json()).provider,'transfer');
+    process.env.PAYMENT_PROVIDER='transfer';
+    assert.equal((await (await config()).json()).provider,'transfer');
+    assert.equal((await postGift('stripe')).status,400);
+    process.env.PAYMENT_PROVIDER='invalid';
+    assert.equal((await config()).status,503);
+    process.env.PAYMENT_PROVIDER='stripe';
+    const response=await config();
+    assert.equal((await response.json()).provider,'stripe');
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    assert.equal((await postGift('transfer')).status,400);
   } finally {process.env.PAYMENT_PROVIDER='stripe';}
+});
+test('production Stripe rejects a test API key before accepting a new order',async()=>{
+  const previous=process.env.NODE_ENV;
+  process.env.NODE_ENV='production';
+  try { await assert.rejects(newBooking(), {status:503,message:/éles Stripe-kulcs/}); }
+  finally {
+    if(previous===undefined)delete process.env.NODE_ENV;
+    else process.env.NODE_ENV=previous;
+  }
 });
 test('concurrent checkout intents protect the last seat without appearing as bookings',async()=>{
   const service=(await pool.query('SELECT service_id FROM courses WHERE id=$1',[courseId])).rows[0].service_id;
@@ -148,11 +164,15 @@ test('invalid webhook signature, unpaid and wrong amounts cannot mark a booking 
   assert.equal((await row(b.paymentId)).status,'pending');
   assert.equal((await fetch(base+'/api/payments/admin/orders')).status,401);
 });
-test('paid webhook is idempotent; late expiry cannot reverse payment; admin cannot override Stripe',async()=>{
+test('a paid webhook still works after switching to transfer and keeps Stripe payment idempotent',async()=>{
   const b=await newBooking();await orders.checkout(b.paymentId);
   const session={...sessions.get('checkout-'+b.paymentId),payment_status:'paid',status:'complete'};
   const count=(await pool.query('SELECT count(*)::int AS n FROM outbox')).rows[0].n;
-  assert.equal((await webhook(session)).status,200);
+  process.env.PAYMENT_PROVIDER='transfer';
+  try {
+    assert.equal((await orders.checkout(b.paymentId)).redirectUrl,session.url);
+    assert.equal((await webhook(session)).status,200);
+  } finally {process.env.PAYMENT_PROVIDER='stripe';}
   assert.equal((await webhook(session)).status,200);
   assert.equal((await webhook({...session,payment_status:'unpaid',status:'expired'},'checkout.session.expired')).status,200);
   assert.equal((await row(b.paymentId)).status,'paid');

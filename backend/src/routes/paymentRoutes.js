@@ -6,7 +6,10 @@ const { rateLimit, requireAdmin } = require('../domain/auth');
 const providers = require('../payments/providers');
 const orders = require('../payments/orders');
 const router = express.Router();
-router.get('/config', (_req, res) => res.json({ provider: providers.provider() }));
+router.get('/config', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ provider: providers.provider() });
+});
 router.get('/admin/orders', requireAdmin, async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json((await pool.query('SELECT * FROM payment_orders ORDER BY created_at DESC LIMIT 500')).rows);

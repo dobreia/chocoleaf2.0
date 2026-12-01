@@ -1,7 +1,10 @@
 const { fail, str, email } = require('../domain/rules');
 
 function provider() {
-  return 'transfer';
+  const method = process.env.PAYMENT_PROVIDER?.trim() || 'transfer';
+  if (method !== 'transfer' && method !== 'stripe')
+    fail('A fizetési mód beállítása hibás. A PAYMENT_PROVIDER értéke transfer vagy stripe lehet.', 503);
+  return method;
 }
 function configuration(kind) {
   if (process.env.PAYMENT_LOCAL_TEST === '1') {
@@ -14,6 +17,8 @@ function configuration(kind) {
   const vat = process.env[kind === 'giftcard' ? 'BILLINGO_GIFT_VAT' : 'BILLINGO_BOOKING_VAT'];
   const type = process.env[kind === 'giftcard' ? 'BILLINGO_GIFT_DOCUMENT_TYPE' : 'BILLINGO_BOOKING_DOCUMENT_TYPE'];
   const blockId = Number(process.env.BILLINGO_BLOCK_ID);
+  if (process.env.NODE_ENV === 'production' && !/^(sk|rk)_live_/.test(process.env.STRIPE_SECRET_KEY || ''))
+    fail('Az éles bankkártyás fizetéshez éles Stripe-kulcs szükséges.', 503);
   if (!process.env.STRIPE_SECRET_KEY || !process.env.STRIPE_WEBHOOK_SECRET ||
       !process.env.BILLINGO_API_KEY || !Number.isInteger(blockId) || blockId < 1 ||
       !['0%','5%','18%','27%','AAM','TAM','ÁKK'].includes(vat) || !['invoice', 'advance'].includes(type))
