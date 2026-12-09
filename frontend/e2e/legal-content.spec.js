@@ -5,9 +5,21 @@ test('all four legacy documents render with their formatting, current links and 
   ['imprint','Impresszum','66578921-1-41'],['privacy','Adatkezelési tájékoztató','Az érintettek jogai'],['terms','Rendelési feltételek','Ajándékutalvánnyal foglalt workshop'],['cookies','Sütik (cookie-k) kezelése','Hozzájárulás kezelése']
  ]){
   await page.goto('/legal/'+slug);await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible();await expect(page.locator('.legal-document')).toContainText(phrase);await expect(page.locator('.legal-document h2').first()).toBeVisible();
+  await expect(page.getByRole('navigation',{name:'Tájékoztatók'}).locator('[aria-current="page"]')).toHaveAttribute('href','/legal/'+slug);
  }
  await expect(page.locator('.legal-document table')).toHaveCount(3);
+ const sections=page.getByRole('navigation',{name:'Az oldal tartalma'});
+ await sections.getByRole('link',{name:'Hozzájárulás kezelése',exact:true}).click();
+ await expect(page).toHaveURL(/#szakasz-3$/);
+ await expect(page.getByRole('heading',{name:'Hozzájárulás kezelése',exact:true})).toBeInViewport();
+ await page.reload();
+ await expect(page.getByRole('heading',{name:'Hozzájárulás kezelése',exact:true})).toBeInViewport();
  await page.setViewportSize({width:390,height:844});await expect(page.locator('.legal-document table').first()).toBeVisible();
+ const mobileContents=page.locator('.legal-contents--mobile');
+ await mobileContents.locator('summary').click();
+ await expect(mobileContents.getByRole('link',{name:'Mi az a süti (cookie)?',exact:true})).toBeVisible();
+ await mobileContents.getByRole('link',{name:'Mi az a süti (cookie)?',exact:true}).click();
+ await expect(page).toHaveURL(/#szakasz-1$/);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
  await page.screenshot({path:'test-results/legal-cookies-mobile.png',fullPage:true});
  await page.goto('/legal/privacy');await page.locator('.legal-document').getByRole('link',{name:'Cookie-tájékoztatóban',exact:true}).click();await expect(page).toHaveURL(/\/legal\/cookies$/);

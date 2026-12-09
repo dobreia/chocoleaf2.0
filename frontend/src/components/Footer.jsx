@@ -1,11 +1,5 @@
 import { NavLink } from "react-router-dom";
-
-const legalLinks = [
-  { to: "/legal/imprint", label: "Impresszum" },
-  { to: "/legal/privacy", label: "Adatkezelési tájékoztató" },
-  { to: "/legal/terms", label: "Rendelési feltételek" },
-  { to: "/legal/cookies", label: "Sütik" },
-];
+import { legalLinks } from "./legalLinks";
 
 export default function Footer() {
   const year = new Date().getFullYear();
@@ -22,7 +16,7 @@ export default function Footer() {
 
         <nav className="site-footer__legal" aria-label="Jogi linkek">
           {legalLinks.map((link) => (
-            <NavLink key={link.to} to={link.to}>
+            <NavLink key={link.slug} to={"/legal/" + link.slug}>
               {link.label}
             </NavLink>
           ))}

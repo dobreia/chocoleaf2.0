@@ -11,6 +11,7 @@ import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
 import ScrollToTop from "./components/ScrollToTop";
 import DraftNavigation from "./components/DraftNavigation";
+import { legalLinks } from "./components/legalLinks";
 import AboutPage from "./pages/AboutPage";
 import AdminShell from "./components/admin/AdminShell";
 import Dashboard from "./pages/admin/Dashboard";
@@ -78,36 +79,13 @@ function App() {
           <Route path="/about" element={<AboutPage />} />
           <Route path="/contact" element={<InquiryPage key="contact" />} />
           <Route path="/quote-request" element={<InquiryPage key="quote" quote />} />
-          <Route
-            path="/legal/imprint"
-            element={
-              <ContentPage key="imprint" slug="imprint" title="Impresszum" />
-            }
-          />
-          <Route
-            path="/legal/privacy"
-            element={
-              <ContentPage
-                key="privacy"
-                slug="privacy"
-                title="Adatkezelési tájékoztató"
-              />
-            }
-          />
-          <Route
-            path="/legal/terms"
-            element={
-              <ContentPage
-                key="terms"
-                slug="terms"
-                title="Rendelési feltételek"
-              />
-            }
-          />
-          <Route
-            path="/legal/cookies"
-            element={<ContentPage key="cookies" slug="cookies" title="Sütik" />}
-          />
+          {legalLinks.map(({ slug, label }) => (
+            <Route
+              key={slug}
+              path={"/legal/" + slug}
+              element={<ContentPage key={slug} slug={slug} title={label} />}
+            />
+          ))}
           <Route path="*" element={<NotFoundPage />} />
         </Route>
 
