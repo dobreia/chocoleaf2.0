@@ -9,10 +9,10 @@ async function insert(c, { bookingId, giftId, courseId, seats, bookingData, key,
   if (courseId) await c.query('UPDATE courses SET session_count_locked=true WHERE id=$1',[courseId]);
   if (!Number.isSafeInteger(amount) || amount < 175) fail('A bankkártyás fizetés minimuma 175 Ft.');
   // Mixed payments are kept for manual invoicing until their accounting rules are configured.
-  const invoiceStatus = voucherDiscount > 0 && config.mode !== 'local-test' ? 'skipped' : 'pending';
+  const invoiceStatus = config.mode === 'manual' || (voucherDiscount > 0 && config.mode !== 'local-test') ? 'skipped' : 'pending';
   return one(c, `INSERT INTO payment_orders(booking_id,gift_order_id,request_key,amount,email,description,billing,invoice_config,course_id,seats,booking_data,voucher_discount,invoice_status)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
-  [bookingId || null, giftId || null, key || null, amount, email, description, billing, config, courseId || null, seats || null, bookingData || null, voucherDiscount, invoiceStatus]);
+  [bookingId || null, giftId || null, key || null, amount, email, description, billing, { ...config, compactVendorId: true }, courseId || null, seats || null, bookingData || null, voucherDiscount, invoiceStatus]);
 }
 function returnUrl(order) {
   const {origin} = require('../lib/siteConfig')();
@@ -47,7 +47,14 @@ async function expire(c, order) {
   if (order.voucher_discount > 0) await vouchers.releasePayment(c, order.id);
   if (order.booking_id) await c.query("UPDATE bookings SET status='cancelled',payment_status='failed',updated_at=clock_timestamp() WHERE id=$1 AND payment_status='pending'", [order.booking_id]);
 }
-async function applySession(session) {
+const invoiceDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Budapest' });
+function invoiceFulfillment(order, slot) {
+  const policy = order.invoice_config.fulfillment;
+  if (policy === 'first_session') return invoiceDate.format(new Date(slot.start_time));
+  if (policy === 'last_session') return invoiceDate.format(new Date(slot.end_time));
+  return null;
+}
+async function applySession(session, eventCreated) {
   const id = session.metadata?.order_id;
   if (!id || !/^[a-f\d-]{36}$/.test(id)) return;
   await transaction(async c => {
@@ -61,7 +68,9 @@ async function applySession(session) {
     if (session.payment_status === 'paid') {
       if (order.voucher_discount > 0 && order.status !== 'pending')
         fail('Az utalványfoglalás már lejárt, a fizetést ellenőrizni kell.', 409);
-      await c.query("UPDATE payment_orders SET status='paid',paid_at=now(),stripe_session_id=$2,next_attempt=now() WHERE id=$1", [id, session.id]);
+      const timestamp = session.payment_intent?.latest_charge?.created || eventCreated;
+      const paidAt = Number.isSafeInteger(timestamp) && timestamp > 0 ? new Date(timestamp * 1000) : new Date();
+      await c.query("UPDATE payment_orders SET status='paid',paid_at=$3,stripe_session_id=$2,next_attempt=now() WHERE id=$1", [id, session.id, paidAt]);
       if (order.course_id && !order.booking_id) {
         const slot = await one(c, 'SELECT * FROM courses WHERE id=$1 FOR UPDATE', [order.course_id]);
         if (!slot) fail('A fizetéshez tartozó időpont nem található.', 409);
@@ -74,7 +83,9 @@ async function applySession(session) {
         [order.course_id,order.booking_data.customer_name,order.email,order.booking_data.customer_phone,order.booking_data.note,
           order.seats,order.amount+order.voucher_discount,hash(t),new Date(new Date(slot.end_time).getTime()+30*86400000),order.request_key,JSON.stringify(codes),order.voucher_discount]);
         if (codes.length) await vouchers.attachPayment(c, id, b.id, codes);
-        await c.query('UPDATE payment_orders SET booking_id=$2 WHERE id=$1', [id,b.id]);
+        const fulfillmentDate = invoiceFulfillment(order, slot);
+        const config = fulfillmentDate ? { ...order.invoice_config, fulfillmentDate } : order.invoice_config;
+        await c.query('UPDATE payment_orders SET booking_id=$2,invoice_config=$3 WHERE id=$1', [id,b.id,config]);
         await bookingNotice(c,b,slot,'Sikeres fizetés után foglalásod megérkezett; visszaigazolása adminisztrátori jóváhagyásra vár',t);
       } else if (order.booking_id) {
         const b = await one(c, "UPDATE bookings SET payment_status='paid',updated_at=clock_timestamp() WHERE id=$1 RETURNING *", [order.booking_id]);
@@ -88,6 +99,10 @@ async function applySession(session) {
     }
   });
 }
+function invoiceRecipient(order) {
+  // Older orders may predate the separate company billing address.
+  return (order.billing?.buyerType === 'company' && order.billing.billingEmail) || order.email;
+}
 async function invoice(order) {
   if (['sent','skipped'].includes(order.invoice_status)) return;
   if (order.status !== 'paid') throw new Error('Unpaid order');
@@ -95,19 +110,28 @@ async function invoice(order) {
     await pool.query("UPDATE payment_orders SET invoice_status='skipped',last_error=NULL WHERE id=$1",[order.id]);
     return;
   }
+  const sandbox = order.invoice_config.mode === 'billingo-test';
+  if (sandbox && (!providers.localStripeTest() || process.env.LOCAL_BILLINGO_TEST !== '1' ||
+      Number(process.env.BILLINGO_TEST_BLOCK_ID) !== order.invoice_config.blockId))
+    throw new Error('Billingo tesztszámlához az eredeti helyi tesztbeállítás szükséges.');
+  if (!sandbox && process.env.PAYMENT_LOCAL_TEST === '1')
+    throw new Error('Billingo éles számlázása helyi tesztmódban le van tiltva.');
+  const billingo = (path, body) => providers.billingo(path, body, { sandbox });
+  const vendorId = order.invoice_config.compactVendorId ? order.id.replaceAll('-', '') : 'chocoleaf-' + order.id;
+  const recipient = invoiceRecipient(order);
   let document = order.invoice_id ? { id: Number(order.invoice_id) } :
-    await providers.billingo('/documents/vendor/' + encodeURIComponent('chocoleaf-' + order.id));
+    await billingo('/documents/vendor/' + encodeURIComponent(vendorId));
   if (!document) {
     const b = order.billing;
-    const partner = await providers.billingo('/partners', {
-      name: b.name, emails: [order.email], taxcode: b.taxcode,
+    const partner = await billingo('/partners', {
+      name: b.name, emails: [recipient], taxcode: b.taxcode,
       tax_type: b.buyerType === 'company' ? 'HAS_TAX_NUMBER' : 'NO_TAX_NUMBER',
       address: { country_code: b.country_code, post_code: b.post_code, city: b.city, address: b.address },
     });
-    const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Budapest' }).format(new Date(order.paid_at));
-    document = await providers.billingo('/documents', {
-      vendor_id: 'chocoleaf-' + order.id, partner_id: partner.id, block_id: order.invoice_config.blockId,
-      type: order.invoice_config.type, fulfillment_date: date, due_date: date,
+    const date = invoiceDate.format(new Date(order.paid_at));
+    document = await billingo('/documents', {
+      vendor_id: vendorId, partner_id: partner.id, block_id: order.invoice_config.blockId,
+      type: order.invoice_config.type, fulfillment_date: order.invoice_config.fulfillmentDate || date, due_date: date,
       payment_method: 'bankcard', language: 'hu', currency: 'HUF', conversion_rate: 1,
       electronic: true, paid: true,
       items: [{ name: order.description, unit_price: order.amount, unit_price_type: 'gross',
@@ -117,12 +141,12 @@ async function invoice(order) {
   if (!Number.isSafeInteger(document.id) || document.id < 1) throw new Error('Billingo invalid document');
   // Store the document before obtaining its link. A retry reconciles via vendor_id if the response was lost.
   await pool.query("UPDATE payment_orders SET invoice_id=$2,invoice_status='created' WHERE id=$1", [order.id, document.id]);
-  const link = await providers.billingo(`/documents/${document.id}/public-url`);
+  const link = await billingo(`/documents/${document.id}/public-url`);
   if (!link?.public_url || !link.public_url.startsWith('https://')) throw new Error('Billingo invalid link');
   await transaction(async c => {
     const current = await one(c, 'SELECT invoice_status FROM payment_orders WHERE id=$1 FOR UPDATE', [order.id]);
     if (current.invoice_status === 'sent') return;
-    await queue(c, order.email, 'ChocoLeaf – számlád elkészült', `A vásárlásodhoz tartozó számla: ${link.public_url}`,[],{action:{label:'Számla megnyitása',url:link.public_url}});
+    await queue(c, recipient, 'ChocoLeaf – számlád elkészült', `A vásárlásodhoz tartozó számla: ${link.public_url}`,[],{action:{label:'Számla megnyitása',url:link.public_url}});
     await c.query("UPDATE payment_orders SET invoice_url=$2,invoice_status='sent',last_error=NULL WHERE id=$1", [order.id, link.public_url]);
   });
 }
@@ -142,7 +166,7 @@ async function work() {
         // Recover sessions created remotely before a local crash using the same idempotency key.
         if (!order.stripe_session_id && order.stripe_expires_at && new Date(order.expires_at) > new Date(Date.now() + 120000)) await checkout(order.id);
         const fresh = await one(pool, 'SELECT * FROM payment_orders WHERE id=$1', [order.id]);
-        if (fresh.stripe_session_id) await applySession(await providers.stripe().checkout.sessions.retrieve(fresh.stripe_session_id));
+        if (fresh.stripe_session_id) await reconcileSession(fresh.stripe_session_id);
         if (!fresh.stripe_session_id && new Date(order.expires_at).getTime() + 120000 < Date.now()) {
           // Reconcile a lost create response before releasing any seats. Provider failure leaves the reservation held.
           let found = false;
@@ -153,7 +177,7 @@ async function work() {
             if (session.metadata?.order_id === order.id) {
               found = true;
               await pool.query('UPDATE payment_orders SET stripe_session_id=$2,checkout_url=$3 WHERE id=$1', [order.id,session.id,session.url]);
-              await applySession(session);
+              await reconcileSession(session.id);
               break;
             }
           }
@@ -184,8 +208,12 @@ async function work() {
     } finally { running = false; }
   }
 }
+async function reconcileSession(sessionId) {
+  const session = await providers.stripe().checkout.sessions.retrieve(sessionId, { expand: ['payment_intent.latest_charge'] });
+  await applySession(session);
+}
 async function recordError(id, e) {
   const message = /^Billingo /.test(e.message) ? e.message : 'A feldolgozás nem sikerült; automatikus újrapróbálkozás.';
   await pool.query("UPDATE payment_orders SET last_error=$2,next_attempt=now()+interval '5 minutes' WHERE id=$1", [id, message]);
 }
-module.exports = { insert, checkout, applySession, invoice, work };
+module.exports = { insert, checkout, applySession, invoice, invoiceRecipient, work };

@@ -30,6 +30,8 @@ function PaymentSuccess({ order, error }) {
             <p>A számlát külön küldjük e-mailben.</p>
           ) : order.invoiceUrl ? (
             <a href={order.invoiceUrl} target="_blank" rel="noreferrer">Számla megnyitása</a>
+          ) : order.invoiceStatus === 'sent' ? (
+            <p>A számla elkészült. A megadott számlázási e-mail-címre küldjük.</p>
           ) : (
             <p>A számlád készül. Amint elkészült, e-mailben is elküldjük.</p>
           )}

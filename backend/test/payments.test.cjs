@@ -251,7 +251,7 @@ test('Billingo lost create response recovers by vendor id and queues a single in
     if(path.startsWith('/documents/vendor/'))return remote;
     if(path==='/partners'){assert.equal(body.address.post_code,'1111');assert.equal(body.tax_type,'NO_TAX_NUMBER');return{id:10};}
     if(path==='/documents'){
-      creates++;assert.equal(body.vendor_id,'chocoleaf-'+b.paymentId);assert.equal(body.items[0].unit_price,38000);
+      creates++;assert.equal(body.vendor_id,b.paymentId.replaceAll('-', ''));assert.equal(body.items[0].unit_price,38000);
       assert.equal(body.items[0].vat,'AAM');assert.equal(body.type,'advance');assert.equal(body.paid,true);
       remote={id:42};throw new Error('lost response');
     }
@@ -263,6 +263,119 @@ test('Billingo lost create response recovers by vendor id and queues a single in
   await orders.invoice(await row(b.paymentId));await orders.invoice(await row(b.paymentId));
   assert.equal(creates,1);assert.equal((await row(b.paymentId)).invoice_status,'sent');
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM outbox WHERE recipient=$1 AND subject='ChocoLeaf – számlád elkészült'",[b.data.customerEmail])).rows[0].n,1);
+});
+test('company invoices go to the billing email and preserve the workshop and payment dates', async t => {
+  const saved = { type: process.env.BILLINGO_BOOKING_DOCUMENT_TYPE, date: process.env.BILLINGO_BOOKING_FULFILLMENT_DATE };
+  const originalBillingo = providers.billingo;
+  t.after(() => {
+    providers.billingo = originalBillingo;
+    process.env.BILLINGO_BOOKING_DOCUMENT_TYPE = saved.type;
+    if (saved.date === undefined) delete process.env.BILLINGO_BOOKING_FULFILLMENT_DATE;
+    else process.env.BILLINGO_BOOKING_FULFILLMENT_DATE = saved.date;
+  });
+  process.env.BILLINGO_BOOKING_DOCUMENT_TYPE = 'invoice';
+  process.env.BILLINGO_BOOKING_FULFILLMENT_DATE = 'last_session';
+  const bookingEmail = randomUUID() + '@example.test';
+  const { paymentId } = await bookings.create({ courseId, customerName: 'Céges teszt', customerEmail: bookingEmail,
+    paymentMethod: 'stripe', billingData: companyBilling }, randomUUID());
+  await orders.checkout(paymentId);
+  await orders.applySession({ ...sessions.get('checkout-' + paymentId), payment_status: 'paid' }, Date.parse('2026-03-01T23:15:00Z') / 1000);
+  const order = await row(paymentId);
+  const { end_time } = (await pool.query('SELECT end_time FROM courses WHERE id=$1', [courseId])).rows[0];
+  const fulfillmentDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Budapest' }).format(end_time);
+  providers.billingo = async (path, body) => {
+    if (path === '/documents/vendor/' + paymentId.replaceAll('-', '')) return null;
+    if (path === '/partners') {
+      assert.deepEqual(body.emails, ['accounts@example.test']);
+      assert.equal(body.tax_type, 'HAS_TAX_NUMBER');
+      return { id: 11 };
+    }
+    if (path === '/documents') {
+      assert.equal(body.fulfillment_date, fulfillmentDate);
+      assert.equal(body.due_date, '2026-03-02');
+      return { id: 43 };
+    }
+    if (path === '/documents/43/public-url') return { public_url: 'https://app.billingo.hu/company-invoice' };
+    assert.fail('Unexpected Billingo endpoint');
+  };
+  await orders.invoice(order);
+  const mail = await pool.query("SELECT recipient FROM outbox WHERE subject='ChocoLeaf – számlád elkészült' AND body LIKE '%/company-invoice%'");
+  assert.deepEqual(mail.rows, [{ recipient: 'accounts@example.test' }]);
+  const result = await (await fetch(base + '/api/payments/' + paymentId)).json();
+  assert.equal(result.invoiceStatus, 'sent');
+  assert.equal(result.invoiceUrl, null);
+});
+test('manual invoicing and Billingo sandbox are explicit per order', async t => {
+  const settings = { NODE_ENV: 'development', PAYMENT_LOCAL_TEST: '0', LOCAL_BILLINGO_TEST: '0',
+    BILLINGO_BOOKING_DOCUMENT_TYPE: 'manual', BILLINGO_TEST_API_KEY: 'test_only', BILLINGO_TEST_BLOCK_ID: '88' };
+  const saved = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
+  const originalBillingo = providers.billingo;
+  t.after(() => {
+    providers.billingo = originalBillingo;
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, settings);
+  const manual = await newBooking();
+  await orders.checkout(manual.paymentId);
+  await orders.applySession({ ...sessions.get('checkout-' + manual.paymentId), payment_status: 'paid' });
+  providers.billingo = async () => assert.fail('Billingo must not be called for manual orders');
+  await orders.invoice(await row(manual.paymentId));
+  assert.equal((await (await fetch(base + '/api/payments/' + manual.paymentId)).json()).invoiceStatus, 'manual');
+
+  Object.assign(process.env, { PAYMENT_LOCAL_TEST: '1', LOCAL_BILLINGO_TEST: '1', BILLINGO_BOOKING_DOCUMENT_TYPE: 'advance' });
+  const sandbox = await newBooking();
+  await orders.checkout(sandbox.paymentId);
+  await orders.applySession({ ...sessions.get('checkout-' + sandbox.paymentId), payment_status: 'paid' });
+  const sandboxOrder = await row(sandbox.paymentId);
+  assert.equal(sandboxOrder.invoice_config.mode, 'billingo-test');
+  process.env.BILLINGO_TEST_BLOCK_ID = '89';
+  await assert.rejects(orders.invoice(sandboxOrder), /eredeti helyi tesztbeállítás/);
+  process.env.BILLINGO_TEST_BLOCK_ID = '88';
+  providers.billingo = async (path, body, options) => {
+    assert.equal(options.sandbox, true);
+    if (path.startsWith('/documents/vendor/')) return null;
+    if (path === '/partners') return { id: 10 };
+    if (path === '/documents') {
+      assert.equal(body.block_id, 88);
+      return { id: 44 };
+    }
+    if (path === '/documents/44/public-url') return { public_url: 'https://app.billingo.hu/sandbox-invoice' };
+    assert.fail('Unexpected Billingo endpoint');
+  };
+  await orders.invoice(sandboxOrder);
+  assert.equal((await row(sandbox.paymentId)).invoice_status, 'sent');
+});
+test('production preflight checks live access while transfer is active, using read-only requests', async t => {
+  const checkPayments = require('../src/payments/check');
+  const settings = { NODE_ENV: 'production', FRONTEND_URL: 'https://www.chocoleaf.hu', PAYMENT_PROVIDER: 'transfer',
+    STRIPE_SECRET_KEY: 'rk_live_preflight_only' };
+  const saved = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, settings);
+  const stripe = t.mock.method(providers, 'stripe', () => ({
+    accounts: { retrieve: async () => ({ charges_enabled: true, payouts_enabled: true }) },
+    checkout: { sessions: { list: async params => assert.deepEqual(params, { limit: 1 }) } },
+  }));
+  const billingo = t.mock.method(providers, 'billingo', async (path, body, options) => {
+    assert.equal(body, undefined);
+    assert.equal(options.sandbox, false);
+    assert.equal(path, '/document-blocks?type=invoice&per_page=100&page=1');
+    return { data: [{ id: 1, type: 'invoice' }] };
+  });
+  await checkPayments();
+  assert.equal(stripe.mock.callCount(), 1);
+  assert.equal(billingo.mock.callCount(), 1);
+  process.env.BILLINGO_BLOCK_ID = '999';
+  try { await assert.rejects(checkPayments(), /számlatömb nem található/); }
+  finally { process.env.BILLINGO_BLOCK_ID = '1'; }
 });
 test('booking submit returns Stripe directly and retries a provider failure without duplicating the draft',async()=>{
   const key=randomUUID();

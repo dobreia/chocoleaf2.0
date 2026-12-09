@@ -8,6 +8,7 @@
     "local": "node scripts/local.cjs",
     "local:check": "node scripts/local.cjs --check",
     "mail:check": "node scripts/mail-check.cjs",
+    "payments:check": "node src/payments/check.js",
     "start": "node src/index.js",
     "migrate": "node src/migrate.js",
     "admin:create": "node src/createAdmin.js",

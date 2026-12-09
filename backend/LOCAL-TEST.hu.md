@@ -1,6 +1,6 @@
 # Localhostos Stripe-teszt
 
-Az indító külön `chocoleaf_stripe_local` PostgreSQL-adatbázist használ, létrehozza a szükséges táblákat és egy jövőbeli tesztidőpontot. Az admin belépési adatai az eredeti `backend/.env` ADMIN_EMAIL és ADMIN_PASSWORD értékei. A meglévő foglalások és ügyféladatok nem kerülnek át a tesztadatbázisba.
+Az indító külön `chocoleaf_stripe_local` PostgreSQL-adatbázist használ, létrehozza a szükséges táblákat és alapbeállításban jövőbeli tesztidőpontokat. Az első helyi admint az `ADMIN_EMAIL` és az `ADMIN_PASSWORD` alapján hozza létre. Ha a helyi adatbázisban már van admin, az ott tárolt belépési adatok érvényesek. A meglévő foglalások és ügyféladatok nem kerülnek át a tesztadatbázisba.
 
 ## Amit neked kell megadnod
 
@@ -20,11 +20,16 @@ A terminált hagyd nyitva; leállítás: Ctrl+C. Kulcsmódosítás után indíts
 - Sikertelen kártya: `4000 0000 0000 0002`.
 - Fizetés előtt nincs foglalás az adminlistában. Sikeres fizetés után pontosan egy fizetett foglalás jön létre. Megszakításkor nem keletkezik foglalás; a helytartás a fizetés lejáratakor szabadul fel.
 - `LOCAL_MAIL_MODE=capture` esetén a levelek `.eml` fájlként a `backend/.local-mail` mappában találhatók. `LOCAL_MAIL_MODE=real` esetén valódi emailküldés történik a backend/.env SMTP-adataival; az admincím a MAIL_ADMIN. A PDF mindkét módban csatolmány. Részletes beállítás: `EMAIL.hu.md`.
-- Ebben a helyi tesztmódban **Billingo-számla nem készül**. Az állapot ezt külön jelzi. Ez a Stripe és a foglalási folyamat kipróbálására szolgál, nem a Billingo végpont teljes tesztje.
+- Alapbeállításban a helyi próba csak a Stripe-ot használja, a számlázást kihagyja.
 
-## Billingo tesztelése később
+## Stripe és Billingo együtt
 
-A teljes számlázási integrációhoz a saját Billingo tesztbeállításaidat kell megadnod a `.env.payments.example` alapján, majd a szokásos indítást használnod (`npm start` / `npm run dev`) külön Stripe CLI webhooktovábbítással. A helyi indító mindig kihagyja a Billingót. A helyi tesztből már fizetett rendelésekhez utólag sem állít ki számlát az alkalmazás.
+1. A Billingóban válaszd ki a **fejlesztői TESZT profilt**. Abból kérj V3-as, olvasási és írási jogosultságú kulcsot, és jegyezd fel a számlatömb API ID-ját. Saját vagy az ügyfél fejlesztői tesztprofilja használható. [Billingo tesztprofil](https://support.billingo.hu/content/96338065)
+2. A `backend/.env.local-test` fájlban maradjon a `PAYMENT_PROVIDER=stripe` és az `sk_test_` kulcs. Tedd mellé a `LOCAL_BILLINGO_TEST=1`, `BILLINGO_TEST_API_KEY` és `BILLINGO_TEST_BLOCK_ID` beállításokat. Az automatikusan számlázott rendeléstípusok áfakulcsát és bizonylattípusát is add meg a `.env.payments.example` alapján.
+3. Indítsd újra a `HELYI-TESZT.cmd` fájlt. Az indító lekéri a beállított számlatömböt. A Billingo profilválasztóban ellenőrizd a **TESZT** megjelölést. Ehhez a próbához az éles Billingo-kulcs és tömbazonosító helyett a fejlesztői profil adatai szükségesek.
+4. Adj le egy új kurzusfoglalást és egy új utalványrendelést, majd fizess Stripe-tesztkártyával. Ha a helyi naptár üres, hozz létre időpontot a helyi adminban, vagy engedélyezd az automatikus időpontokat a `LOCAL_SEED_COURSES=true` beállítással és újraindítással. A Billingóban ellenőrizd a TESZT bizonylat összegét, a vevő adatait és a teljesítési dátumot. Céges próbánál adj meg a rendelési címtől eltérő számlázási e-mail-címet. A számlalevél címzettjét a `backend/.local-mail` mappában ellenőrizheted. Billingo-próbánál az indító mindig helyben menti a leveleket.
+
+A már kifizetett, számlázás nélküli helyi rendeléseket a próba bekapcsolása nem számlázza visszamenőleg. Ha visszatérsz a csak Stripe-os próbához, állítsd vissza a `LOCAL_BILLINGO_TEST=0` értéket.
 
 ## Technikai ellenőrzés kulcs nélkül
 

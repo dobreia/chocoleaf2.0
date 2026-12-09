@@ -22,10 +22,11 @@ router.get('/:id', rateLimit, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const order = await one(pool, 'SELECT * FROM payment_orders WHERE id=$1', [uuid(req.params.id)]);
   if (!order) fail('A fizetés nem található.', 404);
-  const manualInvoice = order.voucher_discount > 0 && order.invoice_status === 'skipped' && order.invoice_config.mode !== 'local-test';
+  const manualInvoice = order.invoice_status === 'skipped' && order.invoice_config.mode !== 'local-test' &&
+    (order.voucher_discount > 0 || order.invoice_config.mode === 'manual');
   res.json({ status: order.status, amount: order.amount, invoiceStatus: manualInvoice ? 'manual' : order.invoice_status,
     ...(order.voucher_discount > 0 ? { voucherDiscount: order.voucher_discount } : {}),
-    invoiceUrl: order.invoice_url, expiresAt: order.expires_at });
+    invoiceUrl: orders.invoiceRecipient(order) === order.email ? order.invoice_url : null, expiresAt: order.expires_at });
 });
 router.post('/:id/checkout', rateLimit, async (req, res) => res.json(await orders.checkout(uuid(req.params.id))));
 async function webhook(req, res) {
@@ -34,7 +35,7 @@ async function webhook(req, res) {
   try { event = providers.stripe().webhooks.constructEvent(req.body, req.get('stripe-signature'), process.env.STRIPE_WEBHOOK_SECRET); }
   catch { return res.status(400).json({ message: 'Érvénytelen Stripe-aláírás.' }); }
   if (['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.expired'].includes(event.type))
-    await orders.applySession(event.data.object);
+    await orders.applySession(event.data.object, event.created);
   res.json({ received: true });
 }
 module.exports = { router, webhook };
