@@ -1,0 +1,5 @@
+@name ChocoLeaf - .env alkalmazasa
+@command /usr/local/sbin/chocoleaf-apply-env
+@side Remote
+@flag ShowResults
+@description A ChocoLeaf beallitasainak ellenorzese es a szolgaltatas ujrainditasa.
